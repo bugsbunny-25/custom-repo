@@ -22,23 +22,25 @@ import app.morphe.engine.options.toPatchBundle
 import app.morphe.engine.options.updateOptionsFileFromSnapshots
 import app.morphe.engine.options.writePatchBundles
 import app.morphe.engine.patches.PatchBundleLoader
-import app.morphe.engine.patches.supportedVersionsFor
+import app.morphe.engine.patches.SupportedAppCatalog
 import app.morphe.engine.util.FileChecksum
 import app.morphe.engine.util.Logger
-import app.morphe.engine.util.deleteRecursivelyInParallel
 import app.morphe.engine.util.signWithLegacyFallback
 import app.morphe.engine.workspace.WorkspaceManager
 import app.morphe.patcher.Patcher
 import app.morphe.patcher.PatcherConfig
 import app.morphe.patcher.apk.ApkMerger
+import app.morphe.patcher.apk.TargetDevice
 import app.morphe.patcher.apk.ApkUtils
-import app.morphe.patcher.dex.BytecodeMode
 import app.morphe.patcher.dex.NoOpDexVerifier
 import app.morphe.patcher.dex.SdkDexVerifier
 import app.morphe.patcher.logging.toMorpheLogger
 import app.morphe.patcher.patch.FormFactor
 import app.morphe.patcher.patch.Patch
+import app.morphe.patcher.patch.appliesTo
+import app.morphe.patcher.patch.narrowingFormFactor
 import app.morphe.patcher.patch.setOptions
+import app.morphe.patcher.patch.supports
 import app.morphe.patcher.resource.CpuArchitecture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -127,7 +129,6 @@ object PatchEngine {
         val architecturesToKeep: Set<CpuArchitecture> = emptySet(),
         val tempDir: File? = null,
         val failOnError: Boolean = true,
-        val bytecodeMode: BytecodeMode = BytecodeMode.STRIP_FAST,
         val sdkToolsPath: File? = null,
         val validate: Boolean = false,
         val disablePurge: Boolean = false,
@@ -138,16 +139,6 @@ object PatchEngine {
         val saveOriginalApk: SaveOriginalApk? = null,
         val appDisplayName: String? = null,
         val historyMetadata: HistoryMetadata? = null,
-        /**
-         * LOCAL DELTA (see README.md): decides whether a patch declared for the
-         * APK's package supports its version name, in place of the check against
-         * [supportedVersionsFor]. That helper drops `AppTarget(version = null)`
-         * ("any version") and ignores `isExperimental`, so a patch declared as
-         * "these versions, plus any other experimentally" was skipped on every
-         * unlisted version. Null keeps upstream's check. [forceCompatibility]
-         * still overrides it.
-         */
-        val versionFilter: ((patch: Patch, packageName: String, versionName: String) -> Boolean)? = null,
     ) {
         /** The steps a run with this config goes through, see [PatchEvent.StepStarted]. */
         val steps: List<PatchStep>
@@ -243,8 +234,7 @@ object PatchEngine {
             disablePurge = config.disablePurge,
         ) { session ->
             val tempDir = session.root
-            var mergedApkToCleanup: File? = null
-            var obbDirToCleanup: File? = null
+            var mergeDirToCleanup: File? = null
             // The input APK a move kept in the store, deleted once the patcher no longer holds it open
             var movedOriginalApk: File? = null
             // The OBB files of the bundle, which patches read from the package metadata
@@ -296,50 +286,16 @@ object PatchEngine {
                 val actualInputApk = if (PatchStep.MERGING_SPLITS in config.steps) {
                     report(PatchEvent.StepStarted(PatchStep.MERGING_SPLITS))
                     info("Merging split APK bundle...")
-                    val inputApk = config.inputApk.absoluteFile
-                    val mergedApk = File(tempDir, "${inputApk.nameWithoutExtension}-merged.apk")
-                    val stagedBundle = if (inputApk.parentFile?.canonicalFile == tempDir.canonicalFile) {
-                        inputApk
-                    } else {
-                        File(tempDir, inputApk.name).also { staged ->
-                            Files.deleteIfExists(staged.toPath())
-                            try {
-                                Files.createSymbolicLink(staged.toPath(), inputApk.toPath())
-                            } catch (_: Exception) {
-                                try {
-                                    Files.createLink(staged.toPath(), inputApk.toPath())
-                                } catch (_: Exception) {
-                                    inputApk.copyTo(staged, overwrite = true)
-                                }
-                            }
-                        }
+                    val mergeDir = File(tempDir, "merge").also { mergeDirToCleanup = it }
+                    // Only the native libraries the output keeps are worth merging
+                    val device = config.architecturesToKeep.singleOrNull()?.let { TargetDevice(listOf(it.arch)) }
+                    val merged = ApkMerger(JulLogger.getLogger("app.morphe.patcher.ApkMerger").toMorpheLogger())
+                        .mergeBundle(config.inputApk.absoluteFile, mergeDir, device)
+                    obbFiles = merged.obbFiles
+                    if (obbFiles.isNotEmpty()) {
+                        info("Extracted ${obbFiles.size} OBB file(s) from the bundle")
                     }
-
-                    try {
-                        val merger = ApkMerger(JulLogger.getLogger("app.morphe.patcher.ApkMerger").toMorpheLogger())
-                        merger.merge(
-                            inputFile = stagedBundle,
-                            outputFile = mergedApk,
-                            cleanMetaInf = false,
-                        )
-
-                        val obbDir = File(tempDir, "obb")
-                        obbDirToCleanup = obbDir
-                        obbFiles = merger.extractObbFiles(inputApk, obbDir)
-                        if (obbFiles.isNotEmpty()) {
-                            info("Extracted ${obbFiles.size} OBB file(s) from the bundle")
-                        }
-                    } finally {
-                        if (stagedBundle != inputApk) {
-                            runCatching { Files.deleteIfExists(stagedBundle.toPath()) }
-                        }
-                        tempDir.listFiles()?.filter { it.name.startsWith("tmp_") }?.forEach {
-                            it.deleteRecursivelyInParallel()
-                        }
-                        cleanupLegacyBundleTmp(inputApk)
-                    }
-                    mergedApkToCleanup = mergedApk
-                    mergedApk
+                    merged.apk
                 } else {
                     config.inputApk
                 }
@@ -357,7 +313,6 @@ object PatchEngine {
                 apkFile = actualInputApk,
                 temporaryFilesPath = patcherTempDir,
                 keepArchitectures = config.architecturesToKeep,
-                useBytecodeMode = config.bytecodeMode,
                 fileWorkspacePath = File(tempDir, "workspace").also { it.mkdirs() },
                 verifier = verifier,
                 validate = config.validate,
@@ -373,6 +328,7 @@ object PatchEngine {
             Patcher(patcherConfig).use { patcher ->
                 val packageName = patcher.context.packageMetadata.packageName
                 val packageVersion = patcher.context.packageMetadata.versionName
+                val packageVersionCode = patcher.context.packageMetadata.versionCode.toLongOrNull()
 
                 currentCoroutineContext().ensureActive()
 
@@ -479,6 +435,10 @@ object PatchEngine {
                     } else emptyMap()
 
                     info("Filtering patches for $packageName v$packageVersion...")
+                    // Counted across every bundle, as a TV patch in one and the phone patches of
+                    // another split the app just the same
+                    val formFactor = allLoadedPatches.narrowingFormFactor(packageName, config.inputApk)
+                    formFactor?.let { info("Offering the patches of the ${it.name.lowercase()} build") }
                     loadedBundles.forEachIndexed { i, lb ->
                         val scope = effectiveBundleScopes[i]
                         val jsonEnabled = jsonEnabledByFile[lb.sourceFile] ?: emptySet()
@@ -495,6 +455,8 @@ object PatchEngine {
                             patches = lb.patches,
                             packageName = packageName,
                             packageVersion = packageVersion,
+                            packageVersionCode = packageVersionCode,
+                            formFactor = formFactor,
                             enabledNames = effectiveEnabledNames,
                             enabledIndices = scope.enabledPatchIndices,
                             disabledNames = effectiveDisabledNames,
@@ -503,7 +465,6 @@ object PatchEngine {
                             jsonDisabledPatches = jsonDisabled,
                             exclusive = config.exclusiveMode,
                             force = config.forceCompatibility,
-                            versionFilter = config.versionFilter,
                             log = ::info,
                         )
 
@@ -540,11 +501,12 @@ object PatchEngine {
                         patches = config.patches,
                         packageName = packageName,
                         packageVersion = packageVersion,
+                        packageVersionCode = packageVersionCode,
+                        formFactor = config.patches.narrowingFormFactor(packageName, config.inputApk),
                         enabledPatches = config.enabledPatches,
                         disabledPatches = config.disabledPatches,
                         exclusiveMode = config.exclusiveMode,
                         forceCompatibility = config.forceCompatibility,
-                        versionFilter = config.versionFilter,
                         log = ::info,
                     )
                     val jsonOptions = config.optionsFile?.takeIf { it.exists() }?.let { file ->
@@ -716,7 +678,7 @@ object PatchEngine {
                         val manifest = runCatching { ApkInspector.inspect(finalOutputApk) }.getOrNull()
                         val originalPkg = config.historyMetadata?.originalPackageName?.takeIf { it.isNotBlank() } ?: packageName
                         val resolvedFormFactor = config.historyMetadata?.formFactor
-                            ?: extractFormFactors(allPatchesForLookup)[originalPkg]
+                            ?: SupportedAppCatalog.extractFormFactors(allPatchesForLookup)[originalPkg]
                         // The record points at the kept original, so a repatch still finds it
                         val keptOriginalApk = config.saveOriginalApk?.takeIf { config.inputApk.isFile }?.let { mode ->
                             try {
@@ -796,10 +758,7 @@ object PatchEngine {
             Thread.interrupted()
             patcherLogger.removeHandler(patcherLogHandler)
             patcherLogger.useParentHandlers = prevUseParentHandlers
-            if (!session.retain) {
-                mergedApkToCleanup?.delete()
-                obbDirToCleanup?.deleteRecursively()
-            }
+            if (!session.retain) mergeDirToCleanup?.deleteRecursively()
 
             movedOriginalApk?.let { apk ->
                 if (!apk.delete()) Logger.warn("Kept the original APK, but could not delete ${apk.absolutePath}")
@@ -820,6 +779,8 @@ object PatchEngine {
         patches: Set<Patch>,
         packageName: String,
         packageVersion: String,
+        packageVersionCode: Long?,
+        formFactor: FormFactor?,
         enabledNames: Set<String>,
         enabledIndices: Set<Int>,
         disabledNames: Set<String>,
@@ -828,7 +789,6 @@ object PatchEngine {
         jsonDisabledPatches: Set<String>,
         exclusive: Boolean,
         force: Boolean,
-        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Set<Patch> = buildSet {
         val enabledLower = enabledNames.map { it.lowercase() }.toSet()
@@ -837,7 +797,7 @@ object PatchEngine {
         patches.withIndex().forEach patchLoop@{ (i, patch) ->
             val patchName = patch.name ?: return@patchLoop
             val patchNameLower = patchName.lowercase()
-            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, force, versionFilter, log)) {
+            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, log)) {
                 return@patchLoop
             }
 
@@ -870,11 +830,12 @@ object PatchEngine {
         patches: Set<Patch>,
         packageName: String,
         packageVersion: String,
+        packageVersionCode: Long?,
+        formFactor: FormFactor?,
         enabledPatches: Set<String>,
         disabledPatches: Set<String>,
         exclusiveMode: Boolean,
         forceCompatibility: Boolean,
-        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Set<Patch> = buildSet {
         val disabledLower = disabledPatches.map { it.lowercase() }.toSet()
@@ -884,10 +845,7 @@ object PatchEngine {
             val patchName = patch.name ?: return@patchLoop
             val patchNameLower = patchName.lowercase()
 
-            if (!isPatchCompatible(
-                    patch, patchName, packageName, packageVersion, forceCompatibility, versionFilter, log,
-                )
-            ) {
+            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, forceCompatibility, log)) {
                 return@patchLoop
             }
 
@@ -912,57 +870,15 @@ object PatchEngine {
         patchName: String,
         packageName: String,
         packageVersion: String,
+        packageVersionCode: Long?,
+        formFactor: FormFactor?,
         force: Boolean,
-        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Boolean {
-        val supportedVersions = patch.supportedVersionsFor(packageName)
-        when {
-            supportedVersions != null && supportedVersions.isEmpty() -> return false
-            // LOCAL DELTA (see README.md): caller-supplied version check.
-            versionFilter != null -> {
-                if (!force && !versionFilter(patch, packageName, packageVersion)) {
-                    log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
-                    return false
-                }
-            }
-            supportedVersions != null -> {
-                val matchesVersion = force || packageVersion in supportedVersions
-                if (!matchesVersion) {
-                    log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
-                    return false
-                }
-            }
-        }
-        return true
-    }
-
-    private fun cleanupLegacyBundleTmp(inputApk: File) {
-        runCatching {
-            val parent = inputApk.parentFile ?: return
-            val hex8 = "%08x".format(inputApk.name.hashCode())
-            val prefix = "tmp_$hex8"
-            parent.listFiles()?.filter { file ->
-                file.isDirectory && file.name.startsWith(prefix, ignoreCase = true)
-            }?.forEach { it.deleteRecursivelyInParallel() }
-        }
-    }
-
-    /**
-     * LOCAL DELTA (see README.md): a copy of upstream's
-     * `SupportedAppCatalog.extractFormFactors`. That object is the desktop app's
-     * patch-browsing layer and drags in `PatchMetadata`, `SupportedApp`,
-     * `PatchOption` and `DownloadUrlResolver` (which needs the desktop-only
-     * `MorpheConstants`), none of which this server vendors.
-     */
-    private fun extractFormFactors(patches: Iterable<Patch>): Map<String, FormFactor> = buildMap {
-        for (patch in patches) {
-            val compat = patch.compatibility ?: continue
-            for (entry in compat) {
-                val packageName = entry.packageName ?: continue
-                entry.formFactor?.let { putIfAbsent(packageName, it) }
-            }
-        }
+        if (!patch.appliesTo(packageName, formFactor)) return false
+        if (force || patch.supports(packageName, packageVersion, packageVersionCode, formFactor)) return true
+        log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
+        return false
     }
 
     private class PatchFailedException(message: String, cause: Throwable) : Exception(message, cause)
