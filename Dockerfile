@@ -39,7 +39,7 @@
 # That is both correct and much smaller than the full JDK the image used to
 # ship (measured: 65 MB vs 374 MB).
 #
-# Equally, almost none of the Android SDK is needed. fdroidserver 2.4.5 has
+# Equally, almost none of the Android SDK is needed. fdroidserver 2.4.6 has
 # zero references to `zipalign`, and `fdroid update` completes with no
 # `aapt`/`aapt2` present at all (androguard parses APKs in Python). The only
 # Android SDK artifact required at runtime is `apksigner.jar`, about 1 MB -
@@ -47,9 +47,9 @@
 # build-tools + platforms;android-34, and the side JDK 17 that sdkmanager
 # needed) is gone entirely, replaced by one checksum-pinned zip extract.
 
-ARG JAVA_VERSION=26
-ARG FDROIDSERVER_VERSION=2.4.5
-ARG ANDROID_BUILD_TOOLS=34.0.0
+ARG JAVA_VERSION=27
+ARG FDROIDSERVER_VERSION=2.4.6
+ARG ANDROID_BUILD_TOOLS=37.0.0
 
 # ---------------------------------------------------------------------------
 # Stage 1: build the Kotlin app
@@ -124,14 +124,15 @@ RUN jlink \
 # fdroidserver dependency) avoids that but needs `gpgv` to verify Google's
 # repository manifest. A pinned zip needs neither and is reproducible.
 #
-# The SHA-1 below is the value Google publishes for this archive in
-# https://dl.google.com/android/repository/repository2-3.xml; the SHA-256 is
-# of that same verified download and is what we actually enforce.
+# Google publishes SHA-1 70954e99f4c3d9d46ee70fa32624672fe7cd6ebe for this
+# archive in https://dl.google.com/android/repository/repository2-3.xml; the
+# SHA-256 below is of that same verified download and is what we actually
+# enforce.
 FROM debian:trixie-slim AS apksigner
 
 ARG ANDROID_BUILD_TOOLS
-ARG BUILD_TOOLS_ZIP=build-tools_r34-linux.zip
-ARG BUILD_TOOLS_SHA256=e858c4b60069d0431051b225d384413b1643e1289b00a4825aed347f25bd510f
+ARG BUILD_TOOLS_ZIP=build-tools_r37_linux.zip
+ARG BUILD_TOOLS_SHA256=01af179347cbcd9c208b7f8171f7b21f6dd1d2f85bcd15e88caa51d5d7b86060
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip \
@@ -139,7 +140,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN curl -fsSL "https://dl.google.com/android/repository/${BUILD_TOOLS_ZIP}" -o /tmp/bt.zip \
  && echo "${BUILD_TOOLS_SHA256}  /tmp/bt.zip" | sha256sum -c - \
- && unzip -q -j /tmp/bt.zip 'android-14/lib/apksigner.jar' -d /out \
+ && unzip -q -j /tmp/bt.zip 'android-37.0/lib/apksigner.jar' -d /out \
  && rm /tmp/bt.zip \
  && test -s /out/apksigner.jar
 
@@ -223,7 +224,7 @@ RUN pip3 install --no-cache-dir --break-system-packages \
 # offers no way to inject JVM flags when it is invoked by fdroidserver (which
 # passes no `-J` options). We need `--enable-native-access=ALL-UNNAMED`
 # because apksigner's bundled conscrypt calls System::loadLibrary, which
-# already warns on Java 26 ("Restricted methods will be blocked in a future
+# already warns since Java 26 ("Restricted methods will be blocked in a future
 # release") and would become a hard failure later - taking index-v2 signing
 # with it. Google's default -Xmx1024M is kept, overridable via APKSIGNER_XMX.
 COPY --from=apksigner /out/apksigner.jar /opt/android-sdk/build-tools/lib/apksigner.jar
