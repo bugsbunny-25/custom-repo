@@ -5,19 +5,19 @@
          val appDisplayName: String? = null,
          val historyMetadata: HistoryMetadata? = null,
 +        /**
-+         * LOCAL DELTA (see README.md): decides whether a patch declared for the
-+         * APK's package supports its version name, in place of the check against
-+         * [supportedVersionsFor]. That helper drops `AppTarget(version = null)`
-+         * ("any version") and ignores `isExperimental`, so a patch declared as
-+         * "these versions, plus any other experimentally" was skipped on every
-+         * unlisted version. Null keeps upstream's check. [forceCompatibility]
-+         * still overrides it.
++         * LOCAL DELTA (see README.md): decides whether a patch that applies to the
++         * APK's package supports its version name, in place of morphe-patcher's
++         * `Patch.supports`. That check ignores `isExperimental`, so an
++         * experimental-only version always counts as supported, and the server
++         * lets each attachment choose. The package and form-factor check
++         * (`Patch.appliesTo`) still runs first. Null keeps upstream's check.
++         * [forceCompatibility] still overrides it.
 +         */
 +        val versionFilter: ((patch: Patch, packageName: String, versionName: String) -> Boolean)? = null,
      ) {
          /** The steps a run with this config goes through, see [PatchEvent.StepStarted]. */
          val steps: List<PatchStep>
-@@ -494,6 +504,7 @@
+@@ -465,6 +475,7 @@
                              jsonDisabledPatches = jsonDisabled,
                              exclusive = config.exclusiveMode,
                              force = config.forceCompatibility,
@@ -25,7 +25,7 @@
                              log = ::info,
                          )
  
-@@ -534,6 +545,7 @@
+@@ -507,6 +518,7 @@
                          disabledPatches = config.disabledPatches,
                          exclusiveMode = config.exclusiveMode,
                          forceCompatibility = config.forceCompatibility,
@@ -33,7 +33,7 @@
                          log = ::info,
                      )
                      val jsonOptions = config.optionsFile?.takeIf { it.exists() }?.let { file ->
-@@ -817,6 +829,7 @@
+@@ -789,6 +801,7 @@
          jsonDisabledPatches: Set<String>,
          exclusive: Boolean,
          force: Boolean,
@@ -41,16 +41,16 @@
          log: (String) -> Unit,
      ): Set<Patch> = buildSet {
          val enabledLower = enabledNames.map { it.lowercase() }.toSet()
-@@ -825,7 +838,7 @@
+@@ -797,7 +810,7 @@
          patches.withIndex().forEach patchLoop@{ (i, patch) ->
              val patchName = patch.name ?: return@patchLoop
              val patchNameLower = patchName.lowercase()
--            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, force, log)) {
-+            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, force, versionFilter, log)) {
+-            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, log)) {
++            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, versionFilter, log)) {
                  return@patchLoop
              }
  
-@@ -862,6 +875,7 @@
+@@ -836,6 +849,7 @@
          disabledPatches: Set<String>,
          exclusiveMode: Boolean,
          forceCompatibility: Boolean,
@@ -58,35 +58,32 @@
          log: (String) -> Unit,
      ): Set<Patch> = buildSet {
          val disabledLower = disabledPatches.map { it.lowercase() }.toSet()
-@@ -871,7 +885,10 @@
+@@ -845,7 +859,11 @@
              val patchName = patch.name ?: return@patchLoop
              val patchNameLower = patchName.lowercase()
  
--            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, forceCompatibility, log)) {
+-            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, forceCompatibility, log)) {
 +            if (!isPatchCompatible(
-+                    patch, patchName, packageName, packageVersion, forceCompatibility, versionFilter, log,
++                    patch, patchName, packageName, packageVersion, packageVersionCode, formFactor,
++                    forceCompatibility, versionFilter, log,
 +                )
 +            ) {
                  return@patchLoop
              }
  
-@@ -897,11 +914,19 @@
-         packageName: String,
-         packageVersion: String,
+@@ -873,10 +891,14 @@
+         packageVersionCode: Long?,
+         formFactor: FormFactor?,
          force: Boolean,
 +        versionFilter: ((Patch, String, String) -> Boolean)?,
          log: (String) -> Unit,
      ): Boolean {
-         val supportedVersions = patch.supportedVersionsFor(packageName)
-         when {
-             supportedVersions != null && supportedVersions.isEmpty() -> return false
-+            // LOCAL DELTA (see README.md): caller-supplied version check.
-+            versionFilter != null -> {
-+                if (!force && !versionFilter(patch, packageName, packageVersion)) {
-+                    log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
-+                    return false
-+                }
-+            }
-             supportedVersions != null -> {
-                 val matchesVersion = force || packageVersion in supportedVersions
-                 if (!matchesVersion) {
+         if (!patch.appliesTo(packageName, formFactor)) return false
+-        if (force || patch.supports(packageName, packageVersion, packageVersionCode, formFactor)) return true
++        // LOCAL DELTA (see README.md): caller-supplied version check.
++        val supported = versionFilter?.invoke(patch, packageName, packageVersion)
++            ?: patch.supports(packageName, packageVersion, packageVersionCode, formFactor)
++        if (force || supported) return true
+         log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
+         return false
+     }

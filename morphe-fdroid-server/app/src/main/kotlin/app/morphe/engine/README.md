@@ -32,7 +32,6 @@ remote sources and patch an APK:
 | `RunningPatchWatch.kt` | names the patch a run is stuck on once it runs unusually long, since the patcher reports a patch only after it ends |
 | `patches/PatchExtensions.kt` | `Patch` compatibility/version helpers the pipeline filters on |
 | `PatcherCompatibility.kt` | reads a `.mpp`'s `Patcher-Version` manifest attribute and compares it with the patcher we ship |
-| `MorpheComponents.kt` | the morphe-patcher version actually on the classpath |
 | `MultiSourceLoader.kt` | loads several `.mpp` bundles in parallel, isolating per-bundle load failures |
 | `ThrowableMessages.kt` | cause-chain-aware error messages (`PatchSourceLoadException`) |
 | `model/Release.kt`, `model/PatchesBundle.kt` | provider-agnostic release model + the `patches-bundle.json` manifest |

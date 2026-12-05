@@ -22,7 +22,6 @@ import app.morphe.engine.options.toPatchBundle
 import app.morphe.engine.options.updateOptionsFileFromSnapshots
 import app.morphe.engine.options.writePatchBundles
 import app.morphe.engine.patches.PatchBundleLoader
-import app.morphe.engine.patches.SupportedAppCatalog
 import app.morphe.engine.util.FileChecksum
 import app.morphe.engine.util.Logger
 import app.morphe.engine.util.signWithLegacyFallback
@@ -139,6 +138,16 @@ object PatchEngine {
         val saveOriginalApk: SaveOriginalApk? = null,
         val appDisplayName: String? = null,
         val historyMetadata: HistoryMetadata? = null,
+        /**
+         * LOCAL DELTA (see README.md): decides whether a patch that applies to the
+         * APK's package supports its version name, in place of morphe-patcher's
+         * `Patch.supports`. That check ignores `isExperimental`, so an
+         * experimental-only version always counts as supported, and the server
+         * lets each attachment choose. The package and form-factor check
+         * (`Patch.appliesTo`) still runs first. Null keeps upstream's check.
+         * [forceCompatibility] still overrides it.
+         */
+        val versionFilter: ((patch: Patch, packageName: String, versionName: String) -> Boolean)? = null,
     ) {
         /** The steps a run with this config goes through, see [PatchEvent.StepStarted]. */
         val steps: List<PatchStep>
@@ -465,6 +474,7 @@ object PatchEngine {
                             jsonDisabledPatches = jsonDisabled,
                             exclusive = config.exclusiveMode,
                             force = config.forceCompatibility,
+                            versionFilter = config.versionFilter,
                             log = ::info,
                         )
 
@@ -507,6 +517,7 @@ object PatchEngine {
                         disabledPatches = config.disabledPatches,
                         exclusiveMode = config.exclusiveMode,
                         forceCompatibility = config.forceCompatibility,
+                        versionFilter = config.versionFilter,
                         log = ::info,
                     )
                     val jsonOptions = config.optionsFile?.takeIf { it.exists() }?.let { file ->
@@ -678,7 +689,7 @@ object PatchEngine {
                         val manifest = runCatching { ApkInspector.inspect(finalOutputApk) }.getOrNull()
                         val originalPkg = config.historyMetadata?.originalPackageName?.takeIf { it.isNotBlank() } ?: packageName
                         val resolvedFormFactor = config.historyMetadata?.formFactor
-                            ?: SupportedAppCatalog.extractFormFactors(allPatchesForLookup)[originalPkg]
+                            ?: extractFormFactors(allPatchesForLookup)[originalPkg]
                         // The record points at the kept original, so a repatch still finds it
                         val keptOriginalApk = config.saveOriginalApk?.takeIf { config.inputApk.isFile }?.let { mode ->
                             try {
@@ -789,6 +800,7 @@ object PatchEngine {
         jsonDisabledPatches: Set<String>,
         exclusive: Boolean,
         force: Boolean,
+        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Set<Patch> = buildSet {
         val enabledLower = enabledNames.map { it.lowercase() }.toSet()
@@ -797,7 +809,7 @@ object PatchEngine {
         patches.withIndex().forEach patchLoop@{ (i, patch) ->
             val patchName = patch.name ?: return@patchLoop
             val patchNameLower = patchName.lowercase()
-            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, log)) {
+            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, versionFilter, log)) {
                 return@patchLoop
             }
 
@@ -836,6 +848,7 @@ object PatchEngine {
         disabledPatches: Set<String>,
         exclusiveMode: Boolean,
         forceCompatibility: Boolean,
+        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Set<Patch> = buildSet {
         val disabledLower = disabledPatches.map { it.lowercase() }.toSet()
@@ -845,7 +858,11 @@ object PatchEngine {
             val patchName = patch.name ?: return@patchLoop
             val patchNameLower = patchName.lowercase()
 
-            if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, forceCompatibility, log)) {
+            if (!isPatchCompatible(
+                    patch, patchName, packageName, packageVersion, packageVersionCode, formFactor,
+                    forceCompatibility, versionFilter, log,
+                )
+            ) {
                 return@patchLoop
             }
 
@@ -873,12 +890,33 @@ object PatchEngine {
         packageVersionCode: Long?,
         formFactor: FormFactor?,
         force: Boolean,
+        versionFilter: ((Patch, String, String) -> Boolean)?,
         log: (String) -> Unit,
     ): Boolean {
         if (!patch.appliesTo(packageName, formFactor)) return false
-        if (force || patch.supports(packageName, packageVersion, packageVersionCode, formFactor)) return true
+        // LOCAL DELTA (see README.md): caller-supplied version check.
+        val supported = versionFilter?.invoke(patch, packageName, packageVersion)
+            ?: patch.supports(packageName, packageVersion, packageVersionCode, formFactor)
+        if (force || supported) return true
         log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
         return false
+    }
+
+    /**
+     * LOCAL DELTA (see README.md): a copy of upstream's
+     * `SupportedAppCatalog.extractFormFactors`. That object is the desktop app's
+     * patch-browsing layer and drags in `PatchMetadata`, `SupportedApp`,
+     * `PatchOption` and `DownloadUrlResolver` (which needs the desktop-only
+     * `MorpheConstants`), none of which this server vendors.
+     */
+    private fun extractFormFactors(patches: Iterable<Patch>): Map<String, FormFactor> = buildMap {
+        for (patch in patches) {
+            val compat = patch.compatibility ?: continue
+            for (entry in compat) {
+                val packageName = entry.packageName ?: continue
+                entry.formFactor?.let { putIfAbsent(packageName, it) }
+            }
+        }
     }
 
     private class PatchFailedException(message: String, cause: Throwable) : Exception(message, cause)
