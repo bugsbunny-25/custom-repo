@@ -1,6 +1,6 @@
 [versions]
-kotlin = "2.4.21"
-ktor = "3.6.1"
+kotlin = "2.5.0"
+ktor = "3.6.2"
 kotlinx-serialization = "1.13.0"
 kotlinx-coroutines = "1.11.0"
 snakeyaml = "2.7"
@@ -16,10 +16,10 @@ jsoup = "1.24.1"
 # logback 1.6.x is a drop-in replacement for 1.5.x and works with SLF4J 2.0.x
 # (the note about needing 2.1.x was incorrect - see logback.qos.ch/news.html).
 # Our logback.xml uses no Janino conditionals so no config migration is needed.
-logback = "1.6.6"
+logback = "1.6.8"
 slf4j = "2.0.20"
 junit = "6.1.3"
-mockk = "1.14.12"
+mockk = "1.14.13"
 # Pinned to the exact version morphe-desktop main currently depends on
 # (confirmed against its gradle/libs.versions.toml at tag v2.1.1, the commit
 # recorded in app/src/main/kotlin/app/morphe/engine/FORK_INFO). The vendored
