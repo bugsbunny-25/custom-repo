@@ -7,6 +7,7 @@ package app.morphe.engine
 
 import app.morphe.engine.util.Logger
 import app.morphe.engine.workspace.WorkspaceManager
+import app.morphe.patcher.currentPatcherVersion
 import app.morphe.patcher.patch.Patch
 import app.morphe.patcher.patch.loadPatchesFromJar
 import kotlinx.coroutines.Dispatchers
@@ -104,7 +105,7 @@ object MultiSourceLoader {
         } catch (e: Throwable) {
             // Catch LinkageErrors and exceptions from incompatible patcher bundles without failing other sources.
             val req = PatcherCompatibility.requiredPatcherVersion(input.patchFile)
-            val cur = PatcherCompatibility.currentPatcherVersion
+            val cur = currentPatcherVersion
             val appVer = UpdateChecker.currentVersion()
             val versionMsg = PatcherCompatibility.incompatibilityMessage(input.patchFile)
             val error: Throwable = when {

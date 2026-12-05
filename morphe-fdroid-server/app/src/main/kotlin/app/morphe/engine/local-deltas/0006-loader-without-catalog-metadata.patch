@@ -8,8 +8,8 @@
 -import app.morphe.engine.patches.SupportedAppCatalog.toMetadata
  import app.morphe.engine.util.Logger
  import app.morphe.engine.workspace.WorkspaceManager
- import app.morphe.patcher.patch.Patch
-@@ -22,10 +20,16 @@
+ import app.morphe.patcher.currentPatcherVersion
+@@ -23,10 +21,16 @@
  /** Loads patches in parallel from multiple patch bundle files. */
  object MultiSourceLoader {
  
@@ -30,7 +30,7 @@
  
      /**
       * Parsed patches per source ID, reused while the bundle file is unchanged, so a reload
-@@ -35,17 +39,6 @@
+@@ -36,17 +40,6 @@
  
      private fun stampOf(file: File) = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
  
@@ -39,7 +39,7 @@
 -        parsedCache[source.sourceId]?.takeIf { it.patches === source.patches }?.metadata
 -            ?: source.patches.map { it.toMetadata() }
 -
--    /** Metadata of [file] if a source has it parsed and it is unchanged since, so screens skip loading it again. */
+-    /** Metadata of [file] if a source has it parsed, and it is unchanged since, so screens skip loading it again. */
 -    fun cachedMetadata(file: File): List<PatchMetadata>? {
 -        val stamp = stampOf(file)
 -        return parsedCache.values.firstOrNull { it.stamp == stamp }?.metadata
