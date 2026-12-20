@@ -50,7 +50,7 @@ class ApkPublisherTest {
 
         val codes = (1..3).map {
             val staged = File(dir, "staged.apk")
-            val published = ApkPublisher.publish(input, staged, repo, "app", signing(dir))
+            val published = ApkPublisher.publish(input, staged, repo, "app", emptyList(), signing(dir))
             staged.copyTo(output, overwrite = true)
             assertEquals(published.versionCode.toLong(), ApkManifest.of(output).versionCode)
             published.versionCode
@@ -67,7 +67,7 @@ class ApkPublisherTest {
     fun `a higher minimum Android version is kept`(@TempDir dir: File) {
         val repo = File(dir, "repo").apply { mkdirs() }
         val output = File(dir, "out.apk")
-        ApkPublisher.publish(apk(File(dir, "in.apk"), "1.0", 100, minSdk = 30), output, repo, "app", signing(dir))
+        ApkPublisher.publish(apk(File(dir, "in.apk"), "1.0", 100, minSdk = 30), output, repo, "app", emptyList(), signing(dir))
         assertEquals(30, ApkManifest.of(output).minSdkVersion)
     }
 
@@ -76,10 +76,20 @@ class ApkPublisherTest {
         val missing = File(dir, "missing.jks")
         assertThrows(IllegalArgumentException::class.java) {
             ApkPublisher.publish(
-                apk(File(dir, "in.apk"), "1.0", 100, minSdk = 24), File(dir, "out.apk"), dir, "app",
+                apk(File(dir, "in.apk"), "1.0", 100, minSdk = 24), File(dir, "out.apk"), dir, "app", emptyList(),
                 PatchApplier.SigningConfig(missing),
             )
         }
         assertFalse(missing.exists())
+    }
+
+    @Test
+    fun `a recorded build counts after its APK was deleted`(@TempDir dir: File) {
+        val repo = File(dir, "repo").apply { mkdirs() }
+        val recorded = listOf(PublishedVersionCode.Build("app__patch__1.0.apk", "1.0", 107))
+        val published = ApkPublisher.publish(
+            apk(File(dir, "in.apk"), "1.0", 100, minSdk = 24), File(dir, "out.apk"), repo, "app", recorded, signing(dir),
+        )
+        assertEquals(108, published.versionCode)
     }
 }

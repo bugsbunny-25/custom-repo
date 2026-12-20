@@ -507,6 +507,10 @@ class PatchScheduler(
         // the wrong APK there to be indexed.
         val stagedOutput = File(tmpDir, "staged-${patchedRepoDir.name}-${System.currentTimeMillis()}-$outputName")
 
+        val recorded = appConfig.patchCheckedEntries(schema, target.id).mapNotNull { entry ->
+            entry.versionCode?.let { PublishedVersionCode.Build(entry.output, entry.version, it.toLong()) }
+        }
+
         val result = try {
             patchWorkerLauncher.apply(
                 source.name,
@@ -521,6 +525,7 @@ class PatchScheduler(
                 workDir,
                 File(patchedRepoDir, "repo"),
                 target.id,
+                recorded,
                 signing,
                 forceCompatibility,
                 includeExperimental,
@@ -605,6 +610,7 @@ class PatchScheduler(
                     patchId = attachment.patchId,
                     patchVersion = libEntry.version,
                     output = outputName,
+                    versionCode = result.published?.versionCode,
                 )
                 recentFailures.remove(failureKey)
                 true

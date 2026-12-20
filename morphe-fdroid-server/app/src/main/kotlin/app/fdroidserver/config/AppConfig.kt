@@ -570,6 +570,7 @@ class AppConfig(private val db: AppDatabase) {
         val patchVersion: String,
         val processedAt: String,
         val output: String,
+        val versionCode: Int? = null,
     )
 
     @Serializable
@@ -622,6 +623,7 @@ class AppConfig(private val db: AppDatabase) {
                     patchVersion = row[schema.checkedEntries.patchVersion],
                     processedAt = row[schema.checkedEntries.processedAt],
                     output = row[schema.checkedEntries.output],
+                    versionCode = row[schema.checkedEntries.versionCode],
                 )
             }
 
@@ -917,6 +919,7 @@ class AppConfig(private val db: AppDatabase) {
         patchId: String,
         patchVersion: String,
         output: String,
+        versionCode: Int? = null,
     ) = db.tx {
         val exists = schema.checkedEntries.selectAll()
             .where { (schema.checkedEntries.targetId eq targetId) and (schema.checkedEntries.cacheKey eq cacheKey) }
@@ -929,6 +932,7 @@ class AppConfig(private val db: AppDatabase) {
                 it[schema.checkedEntries.patchVersion] = patchVersion
                 it[schema.checkedEntries.processedAt] = processedAt
                 it[schema.checkedEntries.output] = output
+                if (versionCode != null) it[schema.checkedEntries.versionCode] = versionCode
             }
         } else {
             schema.checkedEntries.insert {
@@ -939,6 +943,7 @@ class AppConfig(private val db: AppDatabase) {
                 it[schema.checkedEntries.patchVersion] = patchVersion
                 it[schema.checkedEntries.processedAt] = processedAt
                 it[schema.checkedEntries.output] = output
+                if (versionCode != null) it[schema.checkedEntries.versionCode] = versionCode
             }
         }
     }

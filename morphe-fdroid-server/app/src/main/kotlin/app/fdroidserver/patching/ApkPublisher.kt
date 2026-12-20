@@ -30,6 +30,7 @@ object ApkPublisher {
         outputApk: File,
         repoDir: File,
         targetId: String,
+        recorded: List<PublishedVersionCode.Build>,
         signing: PatchApplier.SigningConfig,
     ): Published {
         // Checked first, because the patcher creates a missing keystore, and
@@ -38,7 +39,7 @@ object ApkPublisher {
 
         var errors: List<String> = emptyList()
         for (minSdk in listOf(V2_MIN_SDK, V3_MIN_SDK)) {
-            val published = writeManifest(unsignedApk, outputApk, repoDir, targetId, minSdk)
+            val published = writeManifest(unsignedApk, outputApk, repoDir, targetId, recorded, minSdk)
             ApkUtils.signApk(
                 outputApk, outputApk, signing.signerName,
                 ApkUtils.KeyStoreDetails(
@@ -62,12 +63,19 @@ object ApkPublisher {
      * claims: left as it was, the build counts as badly signed and is moved
      * to the archive instead of being listed.
      */
-    private fun writeManifest(input: File, output: File, repoDir: File, targetId: String, minSdk: Int): Published =
+    private fun writeManifest(
+        input: File,
+        output: File,
+        repoDir: File,
+        targetId: String,
+        recorded: List<PublishedVersionCode.Build>,
+        minSdk: Int,
+    ): Published =
         ApkModule.loadApkFile(input).use { module ->
             val manifest = module.androidManifest
             val builds = PublishedVersionCode.publishedBuilds(repoDir, targetId, manifest.packageName)
             val assigned = PublishedVersionCode.assign(
-                manifest.versionCode ?: 0, manifest.versionName.orEmpty(), builds,
+                manifest.versionCode ?: 0, manifest.versionName.orEmpty(), builds + recorded,
             )
             manifest.setVersionCode(assigned.versionCode)
             if ((manifest.minSdkVersion ?: 1) < minSdk) manifest.setMinSdkVersion(minSdk)

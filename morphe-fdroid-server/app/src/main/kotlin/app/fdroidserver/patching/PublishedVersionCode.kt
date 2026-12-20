@@ -1,6 +1,7 @@
 package app.fdroidserver.patching
 
 import app.morphe.patcher.apk.ApkManifest
+import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import java.io.File
 
@@ -18,11 +19,12 @@ import java.io.File
  * *older* app version than one already published stays below it, because
  * Android would otherwise install it over newer app data.
  *
- * What was published is read from the APKs in the repo, so there is no
- * separate counter that could disagree with them.
+ * What was published is read from the APKs in the repo, plus the codes the
+ * server recorded: a build whose APK was deleted can still be installed.
  */
 object PublishedVersionCode {
 
+    @Serializable
     data class Build(val fileName: String, val versionName: String, val versionCode: Long)
 
     /** [newerPublished] is the app version that keeps this build from being

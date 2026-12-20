@@ -276,14 +276,47 @@ again when one of them moves up:
   re-patch never touches the APK already published for that version, and a
   run where no patch applied publishes nothing;
 - a patch bundle source never moves an entry to an older release (for
-  example a `dev` manifest that lags behind a stable release).
+  example a `dev` manifest that lags behind a stable release);
+- a build whose APK is gone from the repo is made again.
+
+APKMirror's feed only lists an app's newest ~10 releases. A supported version
+that is older than that is looked up on its own APKMirror release page, then
+in APKPure's list if the target has an APKPure URL.
 
 Without pinned versions, the versions a bundle supports are the ones most of
 its enabled patches declare for the app. A patch that runs on any version,
 like a branding patch, doesn't widen that list. With **include experimental
 versions** on, any version is accepted when most of the patches accept any
 version experimentally. A `*` or glob pattern (`20.40.*`) doesn't match the
-app's own alpha/beta builds; pin a beta exactly to patch it.
+app's own alpha/beta builds; pin a beta exactly to patch it. A published
+version that the bundle only supports experimentally keeps getting new bundle
+versions with the option off, since no older version is offered in its place.
+
+### How updates reach F-Droid clients
+
+A client offers an update only when an APK's **version code** goes up, so the
+server assigns it, for every app and bundle:
+
+- the app's own code is kept when it is higher than what was published before;
+- otherwise, as when the same app version is patched with a newer bundle, the
+  build gets the next free code;
+- "disable Play Store updates" patches set the highest code Android has, which
+  nothing can update. Those builds get one above Google Play's limit instead,
+  so Play still has no update for them and later builds can go higher;
+- an older app version stays below a newer published one, because Android
+  would otherwise install it over the newer version's data.
+
+The version *name* is never changed. The app and bundle version of each build
+are listed in the admin UI.
+
+Builds published with the highest code before this existed are removed from the
+repo when the app is next patched. **A device that has one installed needs one
+uninstall and reinstall of that app**; after that it updates normally.
+
+Patched APKs also declare Android 7.0 (API 24) as their minimum if the app
+supported less: their signature scheme needs it, and `fdroid update` would
+otherwise archive them as badly signed. If an index update fails, the next
+check repeats it.
 
 The GitHub token from the Settings page (the same one the GitHub apps page uses)
 raises the rate limit for GitHub-hosted sources. It is attached to GitHub

@@ -67,7 +67,7 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
      * signed APK at [outputApk]. [workDir] is the engine's scratch space and
      * should be unique per invocation (the caller cleans it up). [repoDir]
      * holds the builds already published, which [ApkPublisher] orders this
-     * one of [targetId] against.
+     * one of [targetId] against, together with the [recorded] ones.
      *
      * [selection] is our `patch_selection` map (patch name -> on/off); names
      * absent from it keep the patch's own `default` flag. [optionOverrides]
@@ -103,6 +103,7 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
         workDir: File,
         repoDir: File,
         targetId: String,
+        recorded: List<PublishedVersionCode.Build>,
         signing: SigningConfig,
         forceCompatibility: Boolean = false,
         includeExperimental: Boolean = false,
@@ -170,7 +171,7 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
         if (result.appliedPatches.isEmpty()) return ApplyResult.Success(result.packageName, result.packageVersion)
 
         val published = try {
-            ApkPublisher.publish(unsignedApk, outputApk, repoDir, targetId, signing)
+            ApkPublisher.publish(unsignedApk, outputApk, repoDir, targetId, recorded, signing)
         } catch (e: Exception) {
             return ApplyResult.Failure(result.packageName, RuntimeException("signing failed: ${e.message}", e))
         }
