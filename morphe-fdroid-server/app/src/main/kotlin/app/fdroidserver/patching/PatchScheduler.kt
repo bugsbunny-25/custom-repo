@@ -62,6 +62,11 @@ class PatchScheduler(
 
     private fun failureKey(targetId: String, patchId: String, version: String, bundleVersion: String) =
         "$targetId::$patchId::$version::$bundleVersion"
+
+    /** File names of the builds made since the last [publishUpdates], which
+     * must not be cleaned up before they were ever listed. */
+    private val unlistedBuilds = mutableSetOf<String>()
+
     /** Serializes every run of this scheduler: the background loop, "Patch
      * now", "Patch all" and "Patch specific version" otherwise ran side by
      * side, patching the same target twice and deleting each other's
@@ -78,7 +83,10 @@ class PatchScheduler(
             if (checkEnabledTarget(target, library)) anyUpdated = true
         }
 
-        if (anyUpdated) publishUpdates()
+        // A build is recorded as done when its APK is in the repo, so an index
+        // run that failed after that has to be made up for here: nothing else
+        // would list the build until the app is patched again.
+        if (anyUpdated || fdroidRepoManager.isIndexStale(patchedRepoDir)) publishUpdates()
         logger.info("Patch update check completed")
         anyUpdated
     }
@@ -194,8 +202,11 @@ class PatchScheduler(
     private fun preparedApkPathFor(targetId: String, version: String): File =
         File(tmpDir, "${patchedRepoDir.name}-$targetId-${fileSafe(version)}-prepared.apk")
 
-    private fun publishUpdates() {
-        fdroidRepoManager.updateIndex(patchedRepoDir)
+    /** Cleans up first, so the index never lists an APK that is then deleted. */
+    private suspend fun publishUpdates() {
+        val current = appConfig.listEnabledPatchTargets(schema).flatMap { target ->
+            recordsByPatch(target.id).values.mapNotNull { PatchUpdatePolicy.latestPublished(it)?.output }
+        }
         fdroidRepoManager.pruneOldVersions(
             File(patchedRepoDir, "repo"), MAX_VERSIONS_PER_APP,
             // Same ordering as the update policy: plain dot-splitting ranked
@@ -205,12 +216,21 @@ class PatchScheduler(
             versionOrder = { a, b ->
                 VersionOrder.compare(versionOf(a), versionOf(b)) ?: a.lastModified().compareTo(b.lastModified())
             },
+            keepAlways = unlistedBuilds + current,
         ) { file ->
             // Filenames are {targetId}__{patchId}__{version}.apk - group by the
             // (targetId, patchId) prefix so cleanup is independent per version.
             file.nameWithoutExtension.split("__").take(2).joinToString("__")
         }
+        unlistedBuilds.clear()
+        if (!fdroidRepoManager.updateIndex(patchedRepoDir)) {
+            logger.error("The index of $patchedRepoDir was not updated, so new builds are not offered yet - the next check tries again")
+        }
     }
+
+    private suspend fun recordsByPatch(targetId: String): Map<String, List<PatchUpdatePolicy.Record>> =
+        appConfig.patchCheckedEntries(schema, targetId)
+            .groupBy({ it.patchId }, { PatchUpdatePolicy.Record(it.version, it.patchVersion, it.output) })
 
     private fun versionOf(apk: File): String = apk.nameWithoutExtension.substringAfterLast("__")
 
@@ -293,9 +313,10 @@ class PatchScheduler(
                 // What's already been done for this attachment: the newest
                 // published (app version, bundle version) combo, plus
                 // skipped markers - see PatchUpdatePolicy.
-                val records = appConfig.patchCheckedEntries(schema, target.id)
-                    .filter { it.patchId == attachment.patchId }
-                    .map { PatchUpdatePolicy.Record(it.version, it.patchVersion, it.output) }
+                val records = PatchUpdatePolicy.rebuildIfMissing(
+                    recordsByPatch(target.id)[attachment.patchId].orEmpty(),
+                ) { File(patchedRepoDir, "repo/$it").isFile }
+                val stored = PatchUpdatePolicy.latestPublished(records)
 
                 // An explicit operator override (attachment.supportedVersions,
                 // set via the admin UI) pins exact versions; otherwise the
@@ -308,9 +329,19 @@ class PatchScheduler(
                 } else {
                     null
                 }
-                val supportedVersions = attachment.supportedVersions.ifEmpty {
+                val listedVersions = attachment.supportedVersions.ifEmpty {
                     derived?.let { AppVersionSupport.mergedPatchableVersions(it, attachment.includeExperimentalVersions) }.orEmpty()
                 }
+                // The published version can be one the bundle only supports
+                // experimentally, with the opt-in off: it was turned off, or
+                // the bundle changed its mind. No older version is offered in
+                // its place, so it keeps getting new bundle versions.
+                val keepsExperimental = stored != null && derived != null &&
+                    !matchesSupportedVersion(stored.version, listedVersions) &&
+                    matchesSupportedVersion(
+                        stored.version, AppVersionSupport.mergedPatchableVersions(derived, includeExperimental = true),
+                    )
+                val supportedVersions = if (keepsExperimental) listedVersions + stored.version else listedVersions
                 if (supportedVersions.isEmpty()) {
                     if (derived != null && AppVersionSupport.mergedPatchableVersions(derived, includeExperimental = true).isNotEmpty()) {
                         logger.warn(
@@ -335,36 +366,54 @@ class PatchScheduler(
                     return matching.first { it.version == chosen }
                 }
 
-                // Prefer APKMirror; only reach for the APKPure fallback (which
-                // is what triggers its lazy fetch) when APKMirror has nothing
-                // to patch and an APKPure URL is configured.
-                val listedCandidate = pick(apkmirrorVersions)?.let { SourcedCandidate(it, Source.APKMIRROR) }
+                val fromFeed = pick(apkmirrorVersions)?.let { SourcedCandidate(it, Source.APKMIRROR) }
+
+                // The feed only holds the newest ~10 releases, and the version
+                // a bundle supports is often older than that, as is the stored
+                // one by the time a new bundle comes out. So anything better
+                // than the feed's pick is looked up directly: on its APKMirror
+                // release page, then in APKPure's list.
+                val unavailable = mutableListOf<String>()
+                fun findOffFeed(): SourcedCandidate? {
+                    val wanted = supportedVersions.filter { '*' !in it && '?' !in it }.toMutableSet()
+                    stored?.version?.takeIf { matchesSupportedVersion(it, supportedVersions) }?.let { wanted += it }
+                    wanted -= apkmirrorVersions.map { it.version }.toSet()
+                    repeat(MAX_OFF_FEED_LOOKUPS) {
+                        val version = PatchUpdatePolicy.selectVersion(
+                            wanted.toList(), records, libEntry.version, pinned = !usingDerivedVersions,
+                        ) ?: return null
+                        if (fromFeed != null && !PatchUpdatePolicy.isNewer(version, fromFeed.entry.version)) return null
+                        apkMirrorClient.findReleasePage(apkmirrorVersions, version)
+                            ?.let { return SourcedCandidate(it, Source.APKMIRROR) }
+                        apkpureVersions().firstOrNull { it.version == version }
+                            ?.let { return SourcedCandidate(it, Source.APKPURE) }
+                        unavailable += version
+                        wanted -= version
+                    }
+                    return null
+                }
+
+                val listedCandidate = findOffFeed() ?: fromFeed
                     ?: pick(apkpureVersions())?.let { SourcedCandidate(it, Source.APKPURE) }
 
-                if (listedCandidate == null) {
-                    // APKMirror's feed only ever exposes its newest ~10
-                    // releases and has no pagination, so a pinned version
-                    // that isn't in it can't be found any other way. APKPure
-                    // (when configured) is the one extra place to look, so
-                    // only warn about a never-patched pinned version once
-                    // it's absent from both.
-                    val recordedVersions = records.map { it.version }.toSet()
-                    supportedVersions.filter { '*' !in it && '?' !in it }
-                        .filterNot { it in recordedVersions }
-                        .filterNot { pinned ->
-                            apkmirrorVersions.any { it.version == pinned } || apkpureVersions().any { it.version == pinned }
-                        }
-                        .forEach { pinned ->
-                            val alsoApkpure = if (target.apkpureUrl.isNotBlank()) " or apkpure's version list" else ""
-                            logger.warn(
-                                "${target.id}: configured version $pinned for patch '${attachment.patchId}' " +
-                                    "not in apkmirror's feed$alsoApkpure, skipping",
-                            )
-                        }
-                    PatchUpdatePolicy.latestPublished(records)?.let { latest ->
+                unavailable.forEach { version ->
+                    val alsoApkpure = if (target.apkpureUrl.isNotBlank()) " or apkpure" else ""
+                    logger.warn(
+                        "${target.id}: version $version supported by patch '${attachment.patchId}' " +
+                            "not found on apkmirror$alsoApkpure, skipping",
+                    )
+                }
+                if (listedCandidate == null && stored != null) {
+                    val behind = PatchUpdatePolicy.bundleMovedUp(libEntry.version, stored.patchVersion)
+                    if (behind) {
+                        logger.warn(
+                            "${target.id}: published ${stored.version} was not patched again with " +
+                                "'${attachment.patchId}' ${libEntry.version}: the bundle doesn't support it, or no source has it",
+                        )
+                    } else {
                         logger.info(
                             "${target.id}: '${attachment.patchId}' is up to date " +
-                                "(app ${latest.version}, patches ${latest.patchVersion.ifBlank { "?" }})",
+                                "(app ${stored.version}, patches ${stored.patchVersion})",
                         )
                     }
                 }
@@ -398,6 +447,8 @@ class PatchScheduler(
                         // .mpp, so the engine's check (which honours the attachment's
                         // experimental opt-in too) agrees with it.
                         forceCompatibility = !usingDerivedVersions,
+                        includeExperimental = attachment.includeExperimentalVersions ||
+                            (keepsExperimental && version == stored?.version),
                     )
                 ) {
                     updated = true
@@ -419,9 +470,9 @@ class PatchScheduler(
      * every attachment for the same [version] so the download/merge only
      * happens once (see the worker's own existence check).
      *
-     * [forceCompatibility] is handed through to the vendored engine, which
-     * otherwise skips any patch whose declared app versions don't include the
-     * APK's own `versionName`. Pass it when the version being patched was
+     * [forceCompatibility] is handed through to [PatchApplier.apply]: it
+     * allows a version that no selected patch lists, where the patches would
+     * otherwise all be skipped. Pass it when the version being patched was
      * chosen by an operator (a pinned `supported_versions` entry, or a pasted
      * version page) rather than derived from the `.mpp`'s compatibility list -
      * they asked for that version specifically. */
@@ -434,6 +485,7 @@ class PatchScheduler(
         source: Source,
         preparedApkPath: File,
         forceCompatibility: Boolean,
+        includeExperimental: Boolean = attachment.includeExperimentalVersions,
     ): Boolean {
         val patchFile = File(patchesDir, libEntry.file)
         if (!patchFile.exists()) {
@@ -467,9 +519,11 @@ class PatchScheduler(
                 target.packageName,
                 stagedOutput,
                 workDir,
+                File(patchedRepoDir, "repo"),
+                target.id,
                 signing,
                 forceCompatibility,
-                attachment.includeExperimentalVersions,
+                includeExperimental,
             )
         } finally {
             workDir.deleteRecursively()
@@ -522,10 +576,27 @@ class PatchScheduler(
                     return false
                 }
                 moveIntoRepo(stagedOutput, outputPath)
+                unlistedBuilds += outputName
+                // `fdroid update` archives builds it can't list; a copy of
+                // this one left there is obsolete now.
+                File(patchedRepoDir, "archive/$outputName").delete()
                 logger.info(
                     "${target.id}: patched $version with '${attachment.patchId}' ${libEntry.version} " +
-                        "(${result.appliedPatches.size} patches applied)",
+                        "(${result.appliedPatches.size} patches applied, version code ${result.published?.versionCode})",
                 )
+                result.published?.newerPublished?.let { newer ->
+                    logger.warn(
+                        "${target.id}: $version is not offered as an update, because the newer app version $newer " +
+                            "is published too - devices have to uninstall the app to move back to $version",
+                    )
+                }
+                result.published?.superseded.orEmpty().filter { it != outputName }.forEach { old ->
+                    logger.warn(
+                        "${target.id}: removing $old, which has the highest version code there is and would hide " +
+                            "every later build. Devices that have it installed need one uninstall and reinstall.",
+                    )
+                    File(patchedRepoDir, "repo/$old").delete()
+                }
                 appConfig.recordPatchCheckedEntry(
                     schema = schema,
                     targetId = target.id,
@@ -637,6 +708,9 @@ class PatchScheduler(
 
     companion object {
         private const val MAX_VERSIONS_PER_APP = 3
+
+        /** Bounds the page requests one attachment can cause per check. */
+        private const val MAX_OFF_FEED_LOOKUPS = 3
         private val PRE_RELEASE_RE = Regex("""(?<![a-z])(alpha|beta)""", RegexOption.IGNORE_CASE)
         private val UNSAFE_FILE_CHARS_RE = Regex("""[^A-Za-z0-9._+ -]""")
 

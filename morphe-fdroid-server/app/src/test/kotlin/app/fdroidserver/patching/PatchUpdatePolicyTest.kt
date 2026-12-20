@@ -134,4 +134,20 @@ class PatchUpdatePolicyTest {
         assertNull(VersionOrder.compare("abc123", "20.5.0"))
         assertNull(VersionOrder.compare("1.2.0-beta", "1.2.0-rc"))
     }
+
+    // --- rebuildIfMissing --------------------------------------------------
+
+    @Test
+    fun `the newest build is made again when its APK is gone`() {
+        val records = listOf(published("20.5.0", "1.0.0"), published("20.4.0", "1.0.0"))
+        val checked = PatchUpdatePolicy.rebuildIfMissing(records) { it == "app__patch__20.4.0.apk" }
+        assertEquals("20.5.0", select(listOf("20.5.0", "20.4.0"), checked))
+    }
+
+    @Test
+    fun `an older build that was cleaned up is not made again`() {
+        val records = listOf(published("20.5.0", "1.0.0"), published("20.4.0", "1.0.0"))
+        val checked = PatchUpdatePolicy.rebuildIfMissing(records) { it == "app__patch__20.5.0.apk" }
+        assertNull(select(listOf("20.5.0", "20.4.0"), checked))
+    }
 }

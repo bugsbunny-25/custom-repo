@@ -130,4 +130,61 @@ class AppVersionSupportTest {
         val supports = listOf(anyExperimental, support("20.4", "20.5"), support("20.4", "20.5"))
         assertEquals(listOf("20.4"), AppVersionSupport.mergedPatchableVersions(supports, includeExperimental = true))
     }
+
+    // Piko's layout: a larger set for one old X version, a "NewX" set for the
+    // current ones, and one patch that supports both.
+    private val oldVersion = "12.19.1-release.0"
+    private val newVersions = listOf("12.47.0-prod.01", "12.48.1-prod.01")
+
+    @Test
+    fun `a separate patch set for newer versions wins over a larger one for an old version`() {
+        val supports = List(73) { support(oldVersion) } +
+            List(48) { support(*newVersions.toTypedArray()) } +
+            support(oldVersion, *newVersions.toTypedArray())
+        assertEquals(newVersions, AppVersionSupport.mergedPatchableVersions(supports, includeExperimental = false))
+        assertEquals(newVersions, AppVersionSupport.mergedPatchableVersions(supports.reversed(), includeExperimental = false))
+    }
+
+    @Test
+    fun `a separate patch set for older versions doesn't win`() {
+        val supports = List(5) { support("2.0") } + List(4) { support("1.0") }
+        assertEquals(listOf("2.0"), AppVersionSupport.mergedPatchableVersions(supports, includeExperimental = false))
+    }
+
+    @Test
+    fun `a few stray patches for a newer version don't count as a separate set`() {
+        val lone = List(3) { support("1.0") } + support("2.0")
+        assertEquals(listOf("1.0"), AppVersionSupport.mergedPatchableVersions(lone, includeExperimental = false))
+
+        val few = List(20) { support("1.0") } + List(2) { support("2.0") }
+        assertEquals(listOf("1.0"), AppVersionSupport.mergedPatchableVersions(few, includeExperimental = false))
+    }
+
+    // --- supportsForcedVersion -------------------------------------------
+
+    @Test
+    fun `a forced version runs only the patches for it when some name it`() {
+        val old = patchFor(AppTarget(version = "1.0"))
+        val new = patchFor(AppTarget(version = "2.0", isExperimental = true))
+        val any = patchFor(AppTarget(version = null))
+        val universal = bytecodePatch(name = "Universal") {}
+        val selected = listOf(old, new, any, universal)
+
+        assertFalse(old.supportsForcedVersion(selected, pkg, "2.0"))
+        assertTrue(new.supportsForcedVersion(selected, pkg, "2.0"))
+        assertTrue(any.supportsForcedVersion(selected, pkg, "2.0"))
+        assertTrue(universal.supportsForcedVersion(selected, pkg, "2.0"))
+    }
+
+    @Test
+    fun `a forced version no selected patch names runs them all`() {
+        val old = patchFor(AppTarget(version = "1.0"))
+        val new = patchFor(AppTarget(version = "2.0"))
+        val any = patchFor(AppTarget(version = null))
+
+        assertTrue(old.supportsForcedVersion(listOf(old, new, any), pkg, "3.0"))
+        assertTrue(new.supportsForcedVersion(listOf(old, new, any), pkg, "3.0"))
+        // "new" names 2.0 but was deselected, so it doesn't count.
+        assertTrue(old.supportsForcedVersion(listOf(old, any), pkg, "2.0"))
+    }
 }

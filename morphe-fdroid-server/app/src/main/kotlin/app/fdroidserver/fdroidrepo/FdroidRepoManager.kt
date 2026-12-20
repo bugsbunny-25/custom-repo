@@ -130,6 +130,21 @@ class FdroidRepoManager(private val logger: Logger = LoggerFactory.getLogger(Fdr
         }
     }
 
+    /**
+     * Whether the index no longer matches the APKs in `repo/`: one is newer
+     * than the index, or the index lists one that is gone. That is how a
+     * failed [updateIndex] shows, so a later run can make up for it.
+     */
+    fun isIndexStale(repoDir: File): Boolean {
+        val dir = File(repoDir, "repo")
+        val apks = dir.listFiles { f -> f.isFile && f.extension == "apk" }.orEmpty()
+        val index = File(dir, "index-v1.json")
+        if (!index.isFile) return apks.isNotEmpty()
+        if (apks.any { it.lastModified() > index.lastModified() }) return true
+        val names = apks.map { it.name }.toSet()
+        return parseIndexV1(index)?.keys.orEmpty().any { it.endsWith(".apk") && it !in names }
+    }
+
     private fun runFdroid(workingDir: File, vararg args: String): Pair<Int, String> {
         return try {
             val process = ProcessBuilder("fdroid", *args)
@@ -165,6 +180,8 @@ class FdroidRepoManager(private val logger: Logger = LoggerFactory.getLogger(Fdr
      * an older version after the newest one has already been published (see
      * its own comment on that), which would otherwise have a newer mtime
      * than the actual latest version and push it out of the keep-window.
+     *
+     * Files named in [keepAlways] stay whatever their rank.
      */
     fun pruneOldVersions(
         repoDir: File,
@@ -172,6 +189,7 @@ class FdroidRepoManager(private val logger: Logger = LoggerFactory.getLogger(Fdr
         // Callers whose file names carry versions that don't split cleanly on
         // dots (PatchScheduler's "+rc1-..." suffixes) pass their own order.
         versionOrder: (File, File) -> Int = { a, b -> compareVersions(extractVersion(a), extractVersion(b)) },
+        keepAlways: Set<String> = emptySet(),
         groupKey: (File) -> String,
     ) {
         if (maxVersions <= 0) return
@@ -181,7 +199,7 @@ class FdroidRepoManager(private val logger: Logger = LoggerFactory.getLogger(Fdr
         for ((key, groupFiles) in groups) {
             val sorted = groupFiles.sortedWith { a, b -> versionOrder(b, a) }
             if (sorted.size > maxVersions) {
-                sorted.drop(maxVersions).forEach { old ->
+                sorted.drop(maxVersions).filterNot { it.name in keepAlways }.forEach { old ->
                     logger.info("Removing old APK for $key: ${old.name}")
                     old.delete()
                 }

@@ -314,10 +314,12 @@ flags involved.
 
 Note that the engine also filters patches by **app version**: a sub-patch
 that declares support for specific versions of the target app is skipped for
-other versions, exactly as it is in the desktop app. That check is bypassed
-when the version being patched was chosen deliberately — a pinned
-`supported_versions` entry, or the "Patch a specific version" menu entry — since
-that is an explicit request for that version.
+other versions, exactly as it is in the desktop app. When the version was
+chosen deliberately — a pinned `supported_versions` entry, or the "Patch a
+specific version" menu entry — it is patched even if no enabled sub-patch
+lists it. If some do list it, only the sub-patches that support it run, so a
+bundle with separate sets for old and new app versions (Piko's old X and
+"NewX" patches, say) doesn't fail on the set meant for another version.
 
 ### Setting it up
 
@@ -335,7 +337,9 @@ that is an explicit request for that version.
    **Leave the versions field empty** to instead read supported versions
    straight from the `.mpp` file itself, filtered to the target's
    `package_name` — useful when you don't want to duplicate a patch's own
-   compatibility info into the config.
+   compatibility info into the config. The versions most enabled sub-patches
+   support are used; if the bundle has a separate set of sub-patches for
+   newer versions, that set's versions are used instead.
 
 4. The patch scheduler polls on the same interval as the GitHub checker
    (override with `patch_check_interval` on the Settings page) — each cycle it

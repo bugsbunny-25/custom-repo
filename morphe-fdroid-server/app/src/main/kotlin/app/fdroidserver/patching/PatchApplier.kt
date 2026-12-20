@@ -3,7 +3,6 @@ package app.fdroidserver.patching
 import app.morphe.engine.PatchEngine
 import app.morphe.engine.PatchEvent
 import app.morphe.engine.patches.PatchBundleLoader
-import app.morphe.patcher.apk.ApkUtils
 import app.morphe.patcher.patch.Patch
 import kotlinx.coroutines.runBlocking
 import org.slf4j.Logger
@@ -13,9 +12,9 @@ import java.io.File
 /**
  * Thin adapter between this server's config shapes and
  * [app.morphe.engine.PatchEngine] - the patching pipeline vendored from
- * morphe-desktop (see `app/morphe/engine/README.md`). Everything that
- * actually touches the APK (patch filtering, applying, rebuilding, signing)
- * happens in the engine, so this server patches exactly the way the official
+ * morphe-desktop (see `app/morphe/engine/README.md`). Patch filtering,
+ * applying and rebuilding happen in the engine (signing is [ApkPublisher]'s,
+ * which has to set the version code first), so this server patches exactly the way the official
  * desktop app does; this class only translates our
  * `patch_selection`/`option_overrides` maps into a [PatchEngine.Config] and
  * the engine's [PatchEngine.Result] back into an [ApplyResult].
@@ -30,7 +29,6 @@ import java.io.File
  *    normally pre-merges in [PatchWorkerEntryPoint], so it's a no-op here)
  *  - options set through morphe-patcher's own `setOptions`, which reports
  *    unknown keys and bad values instead of throwing
- *  - the legacy-keystore-alias signing fallback
  */
 class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApplier::class.java.name)) {
 
@@ -49,6 +47,7 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
             val packageName: String,
             val versionName: String,
             val appliedPatches: List<String> = emptyList(),
+            val published: ApkPublisher.Published? = null,
         ) : ApplyResult()
 
         data class Failure(val packageName: String?, val error: Throwable) : ApplyResult()
@@ -66,7 +65,9 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
     /**
      * Applies the enabled subset of [patches] to [inputApk], producing a
      * signed APK at [outputApk]. [workDir] is the engine's scratch space and
-     * should be unique per invocation (the caller cleans it up).
+     * should be unique per invocation (the caller cleans it up). [repoDir]
+     * holds the builds already published, which [ApkPublisher] orders this
+     * one of [targetId] against.
      *
      * [selection] is our `patch_selection` map (patch name -> on/off); names
      * absent from it keep the patch's own `default` flag. [optionOverrides]
@@ -74,11 +75,11 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
      * from the admin UI), converted to the options' real types by
      * [PatchSelector.convertOptions].
      *
-     * [forceCompatibility] bypasses the engine's version check for
-     * [packageName] - set it when an operator pinned this exact app version
-     * by hand (they asked for that version specifically, even if the `.mpp`
-     * doesn't list it); leave it off when the version list was derived from
-     * the `.mpp` itself.
+     * [forceCompatibility] patches [packageName] even at a version no
+     * selected patch lists - set it when an operator pinned this exact app
+     * version by hand; leave it off when the version list was derived from
+     * the `.mpp` itself. If some selected patches do list the version, only
+     * the ones that support it run (see [supportsForcedVersion]).
      *
      * Otherwise a patch runs only on versions its `.mpp` declares for
      * [packageName] (see [supportsAppVersion]); [includeExperimental] also
@@ -100,29 +101,35 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
         packageName: String,
         outputApk: File,
         workDir: File,
+        repoDir: File,
+        targetId: String,
         signing: SigningConfig,
         forceCompatibility: Boolean = false,
         includeExperimental: Boolean = false,
     ): ApplyResult {
         workDir.mkdirs()
+        val unsignedApk = File(workDir, "patched-unsigned.apk")
 
         val (enabled, disabled) = PatchSelector.splitSelection(selection)
+        val selected = patches.filter { patch -> patch.name?.let { selection[it] ?: patch.default } ?: false }
         val config = PatchEngine.Config(
             inputApk = inputApk,
             patches = patches,
-            outputApk = outputApk,
+            outputApk = unsignedApk,
             enabledPatches = enabled,
             disabledPatches = disabled,
-            forceCompatibility = forceCompatibility,
-            versionFilter = { patch, pkg, versionName -> patch.supportsAppVersion(pkg, versionName, includeExperimental) },
+            // The engine's own forceCompatibility stays off: it would run
+            // every patch regardless of what this filter says.
+            versionFilter = { patch, pkg, versionName ->
+                if (forceCompatibility) {
+                    patch.supportsForcedVersion(selected, pkg, versionName)
+                } else {
+                    patch.supportsAppVersion(pkg, versionName, includeExperimental)
+                }
+            },
             patchOptions = PatchSelector.convertOptions(patches, optionOverrides),
-            keystoreDetails = ApkUtils.KeyStoreDetails(
-                signing.keystoreFile,
-                signing.keystorePassword,
-                signing.keyAlias,
-                signing.keyPassword,
-            ),
-            signerName = signing.signerName,
+            // Signed by ApkPublisher, once the version code is set.
+            unsigned = true,
             tempDir = workDir,
             // The engine's own patch history (a JSON store under its data
             // directory, plus a SHA-256 of every output APK) duplicates what
@@ -159,7 +166,15 @@ class PatchApplier(private val logger: Logger = LoggerFactory.getLogger(PatchApp
                 RuntimeException("patched APK is ${result.packageName}, expected $packageName"),
             )
         }
-        return ApplyResult.Success(result.packageName, result.packageVersion, result.appliedPatches)
+        // Nothing applied: the scheduler discards it, so don't sign the stock app.
+        if (result.appliedPatches.isEmpty()) return ApplyResult.Success(result.packageName, result.packageVersion)
+
+        val published = try {
+            ApkPublisher.publish(unsignedApk, outputApk, repoDir, targetId, signing)
+        } catch (e: Exception) {
+            return ApplyResult.Failure(result.packageName, RuntimeException("signing failed: ${e.message}", e))
+        }
+        return ApplyResult.Success(result.packageName, result.packageVersion, result.appliedPatches, published)
     }
 
     /** Flattens the engine's per-step / per-patch failure detail into one

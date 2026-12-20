@@ -453,4 +453,25 @@ class ApkMirrorClientTest {
         client.flareSolverrUrl = "garbage"
         assertNull(client.flareSolverrUrl)
     }
+
+    @Test
+    fun `builds the release page of a version outside the feed from the pages in it`() {
+        fun page(entryVersion: String, url: String, wanted: String) =
+            client.releasePageCandidates(listOf(ScraperClient.VersionEntry(entryVersion, url)), wanted)
+
+        val apk = "https://www.apkmirror.com/apk"
+        assertEquals(
+            listOf("$apk/google-inc/youtube/youtube-21-35-448-release/"),
+            page("21.50.524-EXTENDED", "$apk/google-inc/youtube/youtube-21-50-524-extended-release/", "21.35.448"),
+        )
+        assertEquals(
+            listOf("$apk/disney/disney-android-tv/disney-android-tv-26-16-0rc2-2026-09-08-release/"),
+            page(
+                "26.23.1+rc1-2026.12.17",
+                "$apk/disney/disney-android-tv/disney-android-tv-26-23-1rc1-2026-12-17-release/",
+                "26.16.0+rc2-2026.09.08",
+            ),
+        )
+        assertEquals(emptyList<String>(), page("1.0", "$apk/x/y/something-else/", "0.9"))
+    }
 }

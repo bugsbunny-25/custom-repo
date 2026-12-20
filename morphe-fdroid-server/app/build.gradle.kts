@@ -49,6 +49,9 @@ dependencies {
     // patcher resolves, so nothing is duplicated in the shadow jar.
     implementation(libs.arsclib)
 
+    // Verifies the APKs ApkPublisher signs. Same reason as ARSCLib above.
+    implementation(libs.apksig)
+
     implementation(libs.ktor.server.netty)
     implementation(libs.ktor.server.core)
     implementation(libs.ktor.server.content.negotiation)

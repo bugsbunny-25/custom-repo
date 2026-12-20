@@ -51,6 +51,13 @@ data class AppVersionSupport(
          * idea the Morphe manager uses, and the intersection whenever the
          * patches agree. `"*"` when every patch is version-agnostic; empty
          * when none of them can run without the experimental opt-in.
+         *
+         * A bundle can also carry two separate patch sets for one package,
+         * each for its own app versions: Piko ships its old X patches (one
+         * old version) next to "NewX" ones (the current versions). Counting
+         * alone would stay on whichever set is larger, forever, so when the
+         * patches the winning versions leave out form a set of their own (see
+         * [isSeparateSet]) that supports a newer version, that set wins.
          */
         fun mergedPatchableVersions(supports: List<AppVersionSupport>, includeExperimental: Boolean): List<String> {
             val restricting = supports.filterNot { it.anyVersion }
@@ -65,15 +72,42 @@ data class AppVersionSupport(
 
             // A patch that accepts any version experimentally still counts
             // for every version it names explicitly.
-            val counts = LinkedHashMap<String, Int>()
-            for ((support, versions) in perPatch) {
-                val specific = if ("*" in versions) support.versions else versions
-                for (v in specific.distinct()) counts[v] = (counts[v] ?: 0) + 1
+            var remaining = perPatch
+                .map { (support, versions) -> if ("*" in versions) support.versions else versions }
+                .filter { it.isNotEmpty() }
+            val largest = mostSupported(remaining) ?: return listOf("*")
+            var chosen = largest
+            var current = largest
+            while (true) {
+                remaining = remaining.filter { versions -> versions.none { it in current.versions } }
+                current = mostSupported(remaining) ?: break
+                if (isSeparateSet(current, largest) && supportsNewer(current.versions, chosen.versions)) chosen = current
             }
-            if (counts.isEmpty()) return listOf("*")
-            val best = counts.values.max()
-            return counts.filterValues { it == best }.keys.toList()
+            return chosen.versions
         }
+
+        /** The versions the most patches agree on, and how many that is. */
+        private data class VersionSet(val versions: List<String>, val patchCount: Int)
+
+        private fun mostSupported(perPatch: List<List<String>>): VersionSet? {
+            val counts = LinkedHashMap<String, Int>()
+            for (versions in perPatch) {
+                for (v in versions.distinct()) counts[v] = (counts[v] ?: 0) + 1
+            }
+            val best = counts.values.maxOrNull() ?: return null
+            return VersionSet(counts.filterValues { it == best }.keys.toList(), best)
+        }
+
+        /** Tells a real second patch set from a stray patch or two that only
+         * list a newer version: following those would publish an APK without
+         * the bundle's main patches. */
+        private fun isSeparateSet(candidate: VersionSet, largest: VersionSet): Boolean =
+            candidate.patchCount >= 2 && candidate.patchCount * 4 >= largest.patchCount
+
+        /** Whether [a] has a version newer than everything in [b]. Versions
+         * that can't be ordered don't count as newer. */
+        private fun supportsNewer(a: List<String>, b: List<String>): Boolean =
+            a.any { version -> b.all { other -> VersionOrder.compare(version, other)?.let { it > 0 } == true } }
     }
 
     /** Whether [version] is declared, honouring the experimental flag. */
@@ -118,4 +152,19 @@ fun Patch.supportsAppVersion(packageName: String, versionName: String, includeEx
     val support = appVersionSupport()[packageName]
         ?: return compat.any { it.packageName == null }
     return support.supports(versionName, includeExperimental)
+}
+
+/**
+ * The version check for a version an operator chose by hand, whether or not
+ * the bundle lists it. [selected] is the patches that would otherwise run.
+ *
+ * When some of them name [versionName] (experimentally counts too - it was
+ * asked for), patches limited to other versions stay out: they belong to a
+ * different set, and forcing them in fails the whole run (Piko's old X
+ * patches throw on any version but their own). Only when none of them names
+ * it is there nothing to go by, and every patch is forced.
+ */
+fun Patch.supportsForcedVersion(selected: Collection<Patch>, packageName: String, versionName: String): Boolean {
+    val versionIsNamed = selected.any { versionName in it.appVersionSupport()[packageName]?.versions.orEmpty() }
+    return !versionIsNamed || supportsAppVersion(packageName, versionName, includeExperimental = true)
 }
