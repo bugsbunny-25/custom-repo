@@ -174,6 +174,11 @@ open class PatchCheckedEntriesSchema(name: String, targets: PatchTargetsSchema) 
     val processedAt = varchar("processed_at", 64).default("")
     val output = varchar("output", 512).default("")
 
+    // The version code the build was published with; null for skipped entries
+    // and builds from before codes were assigned. Kept so that it still counts
+    // when the APK itself is gone - see PublishedVersionCode.
+    val versionCode = integer("version_code").nullable()
+
     override val primaryKey = PrimaryKey(id)
 
     init {

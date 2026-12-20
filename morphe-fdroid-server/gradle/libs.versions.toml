@@ -45,9 +45,13 @@ morphe-patcher = "2.9.0"
 # version the patcher was built against. Moved with the engine by
 # scripts/sync-morphe-engine.sh.
 arsclib = "e016e76dcc"
+# apksig, to check a signed APK the way `fdroid update` does. The version
+# morphe-patcher resolves; it only arrives at runtime scope through it.
+apksig = "9.1.1"
 shadow = "9.6.1"
 
 [libraries]
+apksig = { module = "com.android.tools.build:apksig", version.ref = "apksig" }
 arsclib = { module = "com.github.MorpheApp:ARSCLib", version.ref = "arsclib" }
 morphe-patcher = { module = "app.morphe:morphe-patcher", version.ref = "morphe-patcher" }
 ktor-server-netty = { module = "io.ktor:ktor-server-netty", version.ref = "ktor" }

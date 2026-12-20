@@ -77,6 +77,16 @@ object PatchUpdatePolicy {
         return allowed.reduceOrNull { best, v -> if (isNewer(v, best)) v else best }
     }
 
+    /** [records] with the stored combo's bundle version cleared when its APK is
+     * not in the repo any more, so the build is made again instead of being
+     * reported as up to date with nothing there to install. Only the newest
+     * build counts: older ones are removed by the keep-newest-N cleanup. */
+    fun rebuildIfMissing(records: List<Record>, isInRepo: (String) -> Boolean): List<Record> {
+        val latest = latestPublished(records) ?: return records
+        if (latest.output.isBlank() || isInRepo(latest.output)) return records
+        return records.map { if (it === latest) it.copy(patchVersion = "") else it }
+    }
+
     /** Whether [current] is a newer bundle version than [stored]. Versions
      * that can't be ordered count as moved when they differ at all - a
      * bundle is only ever imported when its release changed. */
@@ -88,7 +98,7 @@ object PatchUpdatePolicy {
         return VersionOrder.compare(a, b)?.let { it > 0 } ?: (a != b)
     }
 
-    private fun isNewer(a: String, b: String): Boolean = VersionOrder.compare(a, b)?.let { it > 0 } == true
+    fun isNewer(a: String, b: String): Boolean = VersionOrder.compare(a, b)?.let { it > 0 } == true
 }
 
 /**

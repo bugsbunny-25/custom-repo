@@ -275,4 +275,34 @@ class FdroidRepoManagerTest {
 
         assertEquals(setOf("c.apk"), repo.listFiles()!!.map { it.name }.toSet())
     }
+
+    @Test
+    fun `pruneOldVersions never deletes a file it was told to keep`(@TempDir tempDir: File) {
+        listOf("1.0", "2.0", "3.0").forEach { File(tempDir, "app__p__$it.apk").writeText("x") }
+
+        FdroidRepoManager().pruneOldVersions(tempDir, 1, keepAlways = setOf("app__p__1.0.apk")) { "app__p" }
+
+        assertEquals(setOf("app__p__1.0.apk", "app__p__3.0.apk"), names(tempDir))
+    }
+
+    @Test
+    fun `isIndexStale notices builds the index missed and builds it lists that are gone`(@TempDir tempDir: File) {
+        val repo = File(tempDir, "repo").apply { mkdirs() }
+        val manager = FdroidRepoManager()
+        assertEquals(false, manager.isIndexStale(tempDir))
+
+        val apk = File(repo, "a.apk").apply { writeText("x"); setLastModified(1_000_000) }
+        assertEquals(true, manager.isIndexStale(tempDir))
+
+        val index = File(repo, "index-v1.json")
+        index.writeText("""{"packages":{"com.example":[{"apkName":"a.apk","versionCode":1}]}}""")
+        index.setLastModified(2_000_000)
+        assertEquals(false, manager.isIndexStale(tempDir))
+
+        apk.setLastModified(3_000_000)
+        assertEquals(true, manager.isIndexStale(tempDir))
+
+        apk.delete()
+        assertEquals(true, manager.isIndexStale(tempDir))
+    }
 }

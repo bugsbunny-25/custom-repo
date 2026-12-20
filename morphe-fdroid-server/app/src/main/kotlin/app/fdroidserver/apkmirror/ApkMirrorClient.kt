@@ -108,6 +108,33 @@ class ApkMirrorClient(
         }
     }
 
+    /**
+     * Finds the release page of a [version] that is no longer in the feed,
+     * which only holds an app's newest ~10 releases. All of an app's release
+     * pages share one URL form, so it's built from the ones in [feed] and
+     * then opened to make sure it is there and is that version. Null if not.
+     */
+    fun findReleasePage(feed: List<VersionEntry>, version: String): VersionEntry? =
+        releasePageCandidates(feed, version).firstNotNullOfOrNull { url ->
+            try {
+                parse(get(url), url).title().takeIf { version in it }?.let { VersionEntry(version, url) }
+            } catch (e: Exception) {
+                logger.info("apkmirror: no release page for $version at $url: ${e.message}")
+                null
+            }
+        }
+
+    internal fun releasePageCandidates(feed: List<VersionEntry>, version: String): List<String> =
+        feed.mapNotNull { entry ->
+            val ending = releaseSlug(entry.version)
+            val url = entry.pageUrl.trimEnd('/')
+            if (url.endsWith(ending)) url.removeSuffix(ending) + releaseSlug(version) + "/" else null
+        }.distinct().take(2)
+
+    /** "26.23.1+rc1-2026.12.17" -> "-26-23-1rc1-2026-12-17-release" */
+    private fun releaseSlug(version: String): String =
+        "-" + version.lowercase().replace(Regex("[. ]"), "-").replace(Regex("[^a-z0-9-]"), "") + "-release"
+
     /** From a version page, picks a variant (preferring arm64-v8a/universal
      * over other architectures, and a plain APK over an .apkm bundle within
      * that) and returns its download page URL. */

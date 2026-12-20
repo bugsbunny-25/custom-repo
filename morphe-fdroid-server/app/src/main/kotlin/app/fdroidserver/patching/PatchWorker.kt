@@ -52,6 +52,10 @@ private data class PatchWorkerRequest(
     val includeExperimental: Boolean = false,
     val outputApk: String,
     val workDir: String,
+    /** Where this app's published builds are - see [ApkPublisher]. */
+    val repoDir: String,
+    val targetId: String,
+    val recorded: List<PublishedVersionCode.Build>,
     val keystoreFile: String,
     val keystorePassword: String?,
     val keyAlias: String,
@@ -68,6 +72,10 @@ private data class PatchWorkerResponse(
      * scheduler so a run's contents are visible without the worker's own
      * stdout. */
     val appliedPatches: List<String> = emptyList(),
+    /** The [ApkPublisher.Published] fields; versionCode is null when nothing was signed. */
+    val versionCode: Int? = null,
+    val newerPublished: String? = null,
+    val superseded: List<String> = emptyList(),
     val error: String? = null,
     /** Set (with success = false) when the APK was deliberately not patched
      * because it has no arm64-v8a native code - see [NativeAbiCheck]. Kept
@@ -131,6 +139,9 @@ class PatchWorkerLauncher(private val logger: Logger = LoggerFactory.getLogger(P
         packageName: String,
         outputApk: File,
         workDir: File,
+        repoDir: File,
+        targetId: String,
+        recorded: List<PublishedVersionCode.Build>,
         signing: PatchApplier.SigningConfig,
         forceCompatibility: Boolean = false,
         includeExperimental: Boolean = false,
@@ -155,6 +166,9 @@ class PatchWorkerLauncher(private val logger: Logger = LoggerFactory.getLogger(P
                         includeExperimental = includeExperimental,
                         outputApk = outputApk.absolutePath,
                         workDir = workDir.absolutePath,
+                        repoDir = repoDir.absolutePath,
+                        targetId = targetId,
+                        recorded = recorded,
                         keystoreFile = signing.keystoreFile.absolutePath,
                         keystorePassword = signing.keystorePassword,
                         keyAlias = signing.keyAlias,
@@ -200,6 +214,9 @@ class PatchWorkerLauncher(private val logger: Logger = LoggerFactory.getLogger(P
                     response.packageName ?: "",
                     response.versionName ?: "",
                     response.appliedPatches,
+                    response.versionCode?.let {
+                        ApkPublisher.Published(it, response.newerPublished, response.superseded)
+                    },
                 )
             } else {
                 PatchApplier.ApplyResult.Failure(response.packageName, RuntimeException(response.error ?: "unknown patch worker failure"))
@@ -348,13 +365,21 @@ object PatchWorkerEntryPoint {
                 packageName = request.packageName,
                 outputApk = File(request.outputApk),
                 workDir = workDir,
+                repoDir = File(request.repoDir),
+                targetId = request.targetId,
+                recorded = request.recorded,
                 signing = signing,
                 forceCompatibility = request.forceCompatibility,
                 includeExperimental = request.includeExperimental,
             )
         ) {
             is PatchApplier.ApplyResult.Success ->
-                PatchWorkerResponse(true, result.packageName, result.versionName, result.appliedPatches)
+                PatchWorkerResponse(
+                    true, result.packageName, result.versionName, result.appliedPatches,
+                    versionCode = result.published?.versionCode,
+                    newerPublished = result.published?.newerPublished,
+                    superseded = result.published?.superseded.orEmpty(),
+                )
             is PatchApplier.ApplyResult.Failure -> PatchWorkerResponse(false, result.packageName, error = result.error.toString())
             is PatchApplier.ApplyResult.Unsupported ->
                 PatchWorkerResponse(false, result.packageName, unsupportedReason = result.reason)
