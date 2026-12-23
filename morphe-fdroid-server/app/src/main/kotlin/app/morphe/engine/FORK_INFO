@@ -1,10 +1,10 @@
 Upstream:  https://github.com/MorpheApp/morphe-desktop
-Tag:       v2.7.0
-Commit:    be275e656c4bcf246dcdea89ccab8fbd9bf08df1
+Tag:       v2.8.0
+Commit:    663ed3efe3245b786e5a6104d390693daa580b03
 Path:      src/main/kotlin/app/morphe/engine
-Vendored:  2026-12-13
-Patcher:   app.morphe:morphe-patcher 2.9.0 (matches morphe-desktop's own catalog pin)
-ARSCLib:   com.github.MorpheApp:ARSCLib e016e76dcc (likewise)
+Vendored:  2026-12-22
+Patcher:   app.morphe:morphe-patcher 2.9.1 (matches morphe-desktop's own catalog pin)
+ARSCLib:   com.github.MorpheApp:ARSCLib 07bc67108b (likewise)
 
 See README.md in this directory for what was taken, what was left behind, and
 the list of local deltas to re-apply when re-syncing.
