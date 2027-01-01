@@ -12,8 +12,8 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.text.MessageFormat
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.logging.Handler
 import java.util.logging.Level as JulLevel
@@ -23,15 +23,8 @@ import java.util.logging.Logger as JulLogger
 /** Logs events to file and console. */
 object Logger {
 
-    /**
-     * LOCAL DELTA (see README.md §"Local deltas from upstream"): the JUL logger
-     * every record is handed to, so it reaches logback through
-     * [app.fdroidserver.LoggingBridge] like the rest of the server's output.
-     */
-    private val julLogger: JulLogger = JulLogger.getLogger("app.morphe.engine")
-
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-    private val fileTimestampFormat = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+    private val dateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val fileTimestampFormat = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
     private var logFile: File? = null
     private var initialized = false
 
@@ -47,7 +40,7 @@ object Logger {
             installJulBridge()
 
             val logsDir = MorpheData.logsDir
-            val timestamp = fileTimestampFormat.format(Date())
+            val timestamp = LocalDateTime.now().format(fileTimestampFormat)
             logFile = File(logsDir, "morphe-$timestamp.log")
 
             val banner = buildString {
@@ -72,20 +65,19 @@ object Logger {
         }
     }
 
-    /**
-     * LOCAL DELTA (see README.md): no-op here. Upstream points `app.morphe`'s
-     * java.util.logging records at [JulBridgeHandler] so they land in the
-     * desktop app's session log; this server routes all of JUL into logback
-     * instead ([app.fdroidserver.LoggingBridge], with `LevelChangePropagator`
-     * in `logback.xml` pushing `LOG_LEVEL` down onto JUL). Taking
-     * `app.morphe`'s handlers over would cut morphe-patcher's own records out
-     * of that pipe, and - now that [log] emits through JUL - would feed this
-     * logger's records straight back into itself.
-     *
-     * Kept as a function so the `init()` call site stays byte-identical to
-     * upstream. Nothing in this server calls `init()` anyway.
-     */
-    private fun installJulBridge() = Unit
+    /** Bridges java.util.logging for `app.morphe` into this logger. */
+    private fun installJulBridge() {
+        val morpheLogger = JulLogger.getLogger("app.morphe")
+        morpheLogger.useParentHandlers = false
+
+        for (handler in morpheLogger.handlers.toList()) {
+            if (handler is JulBridgeHandler) {
+                morpheLogger.removeHandler(handler)
+            }
+        }
+
+        morpheLogger.addHandler(JulBridgeHandler())
+    }
 
     private class JulBridgeHandler : Handler() {
         override fun publish(record: LogRecord) {
@@ -143,26 +135,16 @@ object Logger {
     /** Writes [message] to the console and to the session log file. */
     fun log(level: Level, message: String) {
         val logLine = if (logFile != null) {
-            val timestamp = dateFormat.format(Date())
+            val timestamp = LocalDateTime.now().format(dateFormat)
             "[$timestamp] [${level.name}] $message"
         } else {
             "${level.name}: $message"
         }
 
-        // LOCAL DELTA (see README.md): emit through java.util.logging rather
-        // than printing to stdout/stderr. The engine is the loudest thing in
-        // an unattended patch run, and logback owns this process's output -
-        // going through JUL keeps engine records in the same format, with the
-        // same timestamps, under the same LOG_LEVEL as everything else.
-        julLogger.log(
-            when (level) {
-                Level.DEBUG -> JulLevel.FINE
-                Level.INFO -> JulLevel.INFO
-                Level.WARN -> JulLevel.WARNING
-                Level.ERROR -> JulLevel.SEVERE
-            },
-            message,
-        )
+        when (level) {
+            Level.ERROR -> System.err.println(logLine)
+            else -> println(logLine)
+        }
 
         try {
             logFile?.appendText("$logLine\n")

@@ -22,6 +22,8 @@ import app.morphe.engine.options.toPatchBundle
 import app.morphe.engine.options.updateOptionsFileFromSnapshots
 import app.morphe.engine.options.writePatchBundles
 import app.morphe.engine.patches.PatchBundleLoader
+import app.morphe.engine.patches.SupportedAppCatalog
+import app.morphe.engine.patches.uniqueNamesFor
 import app.morphe.engine.util.FileChecksum
 import app.morphe.engine.util.Logger
 import app.morphe.engine.util.signWithLegacyFallback
@@ -83,14 +85,18 @@ object PatchEngine {
         val patchOptions: Map<String, Map<String, Any?>> = emptyMap(),
         val patchOptionIndices: Map<Int, Map<String, Any?>> = emptyMap(),
     ) {
-        internal fun resolveOptions(patches: List<Patch>): Map<String, Map<String, Any?>> {
+        /** Resolves named and indexed patch options, keyed by the patch names returned by [nameOf]. */
+        internal fun resolveOptions(
+            patches: List<Patch>,
+            nameOf: (Patch) -> String? = { it.name },
+        ): Map<String, Map<String, Any?>> {
             val resolved = patchOptions.entries.associate { [name, options] ->
-                val declaredName = patches.firstOrNull { it.name.equals(name, ignoreCase = true) }?.name ?: name
+                val declaredName = patches.firstNotNullOfOrNull { patch -> nameOf(patch)?.takeIf { it.equals(name, ignoreCase = true) } } ?: name
                 declaredName to options
             }.toMutableMap()
             patchOptionIndices.forEach { [index, options] ->
                 if (index in patches.indices) {
-                    val name = patches[index].name
+                    val name = nameOf(patches[index])
                     if (name != null) {
                         resolved[name] = resolved[name].orEmpty() + options
                     }
@@ -485,14 +491,16 @@ object PatchEngine {
                         val jsonDisabled = jsonDisabledByFile[sourceFile] ?: emptySet()
                         val jsonOpts = jsonOptionsByFile[sourceFile] ?: emptyMap()
 
-                        val patchesList = patches.toList()
-                        val resolvedScopeOptions = scope.resolveOptions(patchesList)
+                        // Narrow using this bundle's own form factors so disambiguated names match the UI selection list.
+                        val names = patches.uniqueNamesFor(packageName, patches.narrowingFormFactor(packageName, config.inputApk))
+                        val resolvedScopeOptions = scope.resolveOptions(patches.toList()) { names[it] ?: it.name }
 
                         val effectiveEnabledNames = scope.enabledPatchNames.ifEmpty { config.enabledPatches }
                         val effectiveDisabledNames = scope.disabledPatchNames.ifEmpty { config.disabledPatches }
 
                         val filtered = filterBundlePatches(
                             patches = patches,
+                            names = names,
                             packageName = packageName,
                             packageVersion = packageVersion,
                             packageVersionCode = packageVersionCode,
@@ -522,8 +530,8 @@ object PatchEngine {
                             val co = config.patchOptions[pName] ?: emptyMap()
                             js + fl + co + sc
                         }
-                        if (mergedOpts.isNotEmpty()) {
-                            filtered.setOptions(mergedOpts)
+                        filtered.forEach { patch ->
+                            mergedOpts[names[patch]]?.let { setOf(patch).setOptions(mapOf(patch.name!! to it)) }
                         }
 
                         finalPatches += filtered
@@ -725,7 +733,7 @@ object PatchEngine {
                         val manifest = runCatching { ApkInspector.inspect(finalApk) }.getOrNull()
                         val originalPkg = config.historyMetadata?.originalPackageName?.takeIf { it.isNotBlank() } ?: packageName
                         val resolvedFormFactor = config.historyMetadata?.formFactor
-                            ?: extractFormFactors(allPatchesForLookup)[originalPkg]
+                            ?: SupportedAppCatalog.extractFormFactors(allPatchesForLookup)[originalPkg]
                         // The record points at the kept original, so a repatch still finds it
                         val keptOriginalApk = config.saveOriginalApk?.takeIf { config.inputApk.isFile }?.let { mode ->
                             try {
@@ -823,8 +831,10 @@ object PatchEngine {
         }
     }
 
-    private fun filterBundlePatches(
+    /** Filters [patches] to those enabled for this bundle, matching against the disambiguated [names] map. */
+    internal fun filterBundlePatches(
         patches: Set<Patch>,
+        names: Map<Patch, String>,
         packageName: String,
         packageVersion: String,
         packageVersionCode: Long?,
@@ -844,7 +854,7 @@ object PatchEngine {
         val disabledLower = disabledNames.map { it.lowercase() }.toSet()
 
         patches.withIndex().forEach patchLoop@{ [i, patch] ->
-            val patchName = patch.name ?: return@patchLoop
+            val patchName = names[patch] ?: patch.name ?: return@patchLoop
             val patchNameLower = patchName.lowercase()
             if (!isPatchCompatible(patch, patchName, packageName, packageVersion, packageVersionCode, formFactor, force, versionFilter, log)) {
                 return@patchLoop
@@ -937,23 +947,6 @@ object PatchEngine {
         if (force || supported) return true
         log("Skipping \"$patchName\": incompatible with $packageName $packageVersion")
         return false
-    }
-
-    /**
-     * LOCAL DELTA (see README.md): a copy of upstream's
-     * `SupportedAppCatalog.extractFormFactors`. That object is the desktop app's
-     * patch-browsing layer and drags in `PatchMetadata`, `SupportedApp`,
-     * `PatchOption` and `DownloadUrlResolver` (which needs the desktop-only
-     * `MorpheConstants`), none of which this server vendors.
-     */
-    private fun extractFormFactors(patches: Iterable<Patch>): Map<String, FormFactor> = buildMap {
-        for (patch in patches) {
-            val compat = patch.compatibility ?: continue
-            for (entry in compat) {
-                val packageName = entry.packageName ?: continue
-                entry.formFactor?.let { putIfAbsent(packageName, it) }
-            }
-        }
     }
 
     private class PatchFailedException(message: String, cause: Throwable) : Exception(message, cause)
